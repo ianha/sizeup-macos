@@ -1,0 +1,186 @@
+import Foundation
+import AppKit
+import ApplicationServices
+
+/// Actions supported by the window manager.
+public enum WindowAction: String, CaseIterable, Identifiable {
+    case fullscreen = "Fullscreen"
+    case center50 = "Center 50%"
+    case leftHalf = "Left Half"
+    case rightHalf = "Right Half"
+    case bottomHalf = "Bottom Half"
+    case topHalf = "Top Half"
+    case moveScreenLeft = "Move to Screen Left"
+    case moveScreenRight = "Move to Screen Right"
+    
+    public var id: String { rawValue }
+    
+    public var defaultShortcutDisplay: String {
+        switch self {
+        case .fullscreen: return "⌃⌥⌘M"
+        case .center50: return "⌃⌥⌘C"
+        case .leftHalf: return "⌃⌥⌘←"
+        case .rightHalf: return "⌃⌥⌘→"
+        case .bottomHalf: return "⌃⌥⌘↓"
+        case .topHalf: return "⌃⌥⌘↑"
+        case .moveScreenLeft: return "⌃⌥←"
+        case .moveScreenRight: return "⌃⌥→"
+        }
+    }
+}
+
+/// Core engine for positioning and resizing windows using the macOS Accessibility API.
+public final class WindowManager {
+    public static let shared = WindowManager()
+    
+    private init() {}
+    
+    /// Executes a window action on the currently focused/active window.
+    @discardableResult
+    public func performAction(_ action: WindowAction) -> Bool {
+        guard PermissionsManager.shared.checkPermission() else {
+            PermissionsManager.shared.promptForPermission()
+            return false
+        }
+        
+        guard let windowElement = getFocusedWindowElement() else {
+            return false
+        }
+        
+        guard let currentFrame = getWindowFrame(windowElement: windowElement) else {
+            return false
+        }
+        
+        let screens = NSScreen.screens
+        guard !screens.isEmpty, let primaryScreen = screens.first else {
+            return false
+        }
+        
+        let primaryHeight = primaryScreen.frame.height
+        guard let currentScreen = ScreenGeometry.findScreen(for: currentFrame, screens: screens, primaryScreenHeight: primaryHeight) else {
+            return false
+        }
+        
+        let currentScreenVisibleAX = ScreenGeometry.visibleFrameInAccessibility(for: currentScreen, primaryScreenHeight: primaryHeight)
+        
+        var targetRect: CGRect
+        
+        switch action {
+        case .fullscreen:
+            targetRect = ScreenGeometry.fullscreen(in: currentScreenVisibleAX)
+            
+        case .center50:
+            targetRect = ScreenGeometry.center50Percent(in: currentScreenVisibleAX)
+            
+        case .leftHalf:
+            targetRect = ScreenGeometry.leftHalf(in: currentScreenVisibleAX)
+            
+        case .rightHalf:
+            targetRect = ScreenGeometry.rightHalf(in: currentScreenVisibleAX)
+            
+        case .bottomHalf:
+            targetRect = ScreenGeometry.bottomHalf(in: currentScreenVisibleAX)
+            
+        case .topHalf:
+            targetRect = ScreenGeometry.topHalf(in: currentScreenVisibleAX)
+            
+        case .moveScreenLeft:
+            if screens.count > 1, let targetScreen = ScreenGeometry.screenLeft(of: currentScreen, screens: screens) {
+                let targetScreenVisibleAX = ScreenGeometry.visibleFrameInAccessibility(for: targetScreen, primaryScreenHeight: primaryHeight)
+                targetRect = ScreenGeometry.moveToScreen(
+                    windowRect: currentFrame,
+                    currentScreenRect: currentScreenVisibleAX,
+                    targetScreenRect: targetScreenVisibleAX
+                )
+            } else {
+                // If only 1 screen, shake or keep within current screen
+                targetRect = ScreenGeometry.center50Percent(in: currentScreenVisibleAX)
+            }
+            
+        case .moveScreenRight:
+            if screens.count > 1, let targetScreen = ScreenGeometry.screenRight(of: currentScreen, screens: screens) {
+                let targetScreenVisibleAX = ScreenGeometry.visibleFrameInAccessibility(for: targetScreen, primaryScreenHeight: primaryHeight)
+                targetRect = ScreenGeometry.moveToScreen(
+                    windowRect: currentFrame,
+                    currentScreenRect: currentScreenVisibleAX,
+                    targetScreenRect: targetScreenVisibleAX
+                )
+            } else {
+                // If only 1 screen, keep within current screen
+                targetRect = ScreenGeometry.center50Percent(in: currentScreenVisibleAX)
+            }
+        }
+        
+        return setWindowFrame(windowElement: windowElement, frame: targetRect)
+    }
+    
+    // MARK: - Accessibility Window Helpers
+    
+    /// Retrieves the focused AXUIElement window of the frontmost application.
+    private func getFocusedWindowElement() -> AXUIElement? {
+        guard let frontApp = NSWorkspace.shared.frontmostApplication else {
+            return nil
+        }
+        
+        let appPID = frontApp.processIdentifier
+        let appElement = AXUIElementCreateApplication(appPID)
+        
+        var focusedWindowValue: AnyObject?
+        let result = AXUIElementCopyAttributeValue(appElement, kAXFocusedWindowAttribute as CFString, &focusedWindowValue)
+        
+        if result == .success, let val = focusedWindowValue {
+            return (val as! AXUIElement)
+        }
+        
+        // Fallback to main window
+        var mainWindowValue: AnyObject?
+        let mainResult = AXUIElementCopyAttributeValue(appElement, kAXMainWindowAttribute as CFString, &mainWindowValue)
+        if mainResult == .success, let val = mainWindowValue {
+            return (val as! AXUIElement)
+        }
+        
+        return nil
+    }
+    
+    /// Retrieves the current frame (position and size) of a window AXUIElement in Accessibility coordinates.
+    private func getWindowFrame(windowElement: AXUIElement) -> CGRect? {
+        var positionValue: AnyObject?
+        var sizeValue: AnyObject?
+        
+        let posResult = AXUIElementCopyAttributeValue(windowElement, kAXPositionAttribute as CFString, &positionValue)
+        let sizeResult = AXUIElementCopyAttributeValue(windowElement, kAXSizeAttribute as CFString, &sizeValue)
+        
+        guard posResult == .success, sizeResult == .success,
+              let posVal = positionValue, let sizeVal = sizeValue else {
+            return nil
+        }
+        
+        var position = CGPoint.zero
+        var size = CGSize.zero
+        
+        guard AXValueGetValue(posVal as! AXValue, .cgPoint, &position),
+              AXValueGetValue(sizeVal as! AXValue, .cgSize, &size) else {
+            return nil
+        }
+        
+        return CGRect(origin: position, size: size)
+    }
+    
+    /// Sets the position and size of a window AXUIElement.
+    private func setWindowFrame(windowElement: AXUIElement, frame: CGRect) -> Bool {
+        var pos = frame.origin
+        var size = frame.size
+        
+        // Set position first, then size, then re-position for robust resizing
+        guard let posValue = AXValueCreate(.cgPoint, &pos),
+              let sizeValue = AXValueCreate(.cgSize, &size) else {
+            return false
+        }
+        
+        AXUIElementSetAttributeValue(windowElement, kAXPositionAttribute as CFString, posValue)
+        AXUIElementSetAttributeValue(windowElement, kAXSizeAttribute as CFString, sizeValue)
+        AXUIElementSetAttributeValue(windowElement, kAXPositionAttribute as CFString, posValue)
+        
+        return true
+    }
+}

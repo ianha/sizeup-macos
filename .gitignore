@@ -1,0 +1,29 @@
+# Xcode & Swift Package Manager
+.build/
+build/
+DerivedData/
+*.app
+*.dSYM
+
+# Temporary assets
+AppIcon.iconset/
+
+# macOS system files
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+.Spotlight-V100
+.Trashes
+
+# User data
+*.xcuserdata/
+*.xcuserdatad/
+*.xcbkptlist
+*.xcuserstate
+
+# IDEs
+.idea/
+.vscode/
+*.swp
+*~
