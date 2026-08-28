@@ -31,10 +31,17 @@ if command -v iconutil >/dev/null 2>&1; then
     rm -rf AppIcon.iconset
 fi
 
-# Code-sign bundle with ad-hoc signature for macOS Accessibility API persistence
+# Code-sign bundle with ad-hoc signature, designated requirement, and entitlements
 echo "🔏 Code-signing ${APP_NAME}.app..."
-codesign --force --deep --sign - "${BUNDLE_DIR}"
+codesign --force --deep --sign - \
+    --identifier "com.sizeup.macos" \
+    --entitlements "Entitlements.plist" \
+    "${BUNDLE_DIR}"
 
-echo "✅ Successfully built: ${BUNDLE_DIR}"
+echo "✅ Successfully built and signed: ${BUNDLE_DIR}"
+echo ""
 echo "To run:"
 echo "  open ${BUNDLE_DIR}"
+echo ""
+echo "If macOS permissions need to be refreshed after rebuilding, run:"
+echo "  tccutil reset Accessibility com.sizeup.macos"

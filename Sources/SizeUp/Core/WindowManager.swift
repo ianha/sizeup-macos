@@ -39,7 +39,8 @@ public final class WindowManager {
     @discardableResult
     public func performAction(_ action: WindowAction) -> Bool {
         guard PermissionsManager.shared.checkPermission() else {
-            PermissionsManager.shared.promptForPermission()
+            // If permission is genuinely missing, do not aggressively steal focus on every keypress
+            PermissionsManager.shared.startPollingIfNecessary()
             return false
         }
         
@@ -116,27 +117,79 @@ public final class WindowManager {
     
     // MARK: - Accessibility Window Helpers
     
-    /// Retrieves the focused AXUIElement window of the frontmost application.
+    /// Retrieves the target application to resize windows for.
+    private func getTargetApplication() -> NSRunningApplication? {
+        let ownBundleID = Bundle.main.bundleIdentifier
+        
+        if let frontApp = NSWorkspace.shared.frontmostApplication,
+           frontApp.bundleIdentifier != ownBundleID {
+            return frontApp
+        }
+        
+        // Fallback: find the first active regular application that isn't SizeUp
+        let runningApps = NSWorkspace.shared.runningApplications
+        for app in runningApps where app.activationPolicy == .regular && app.bundleIdentifier != ownBundleID {
+            if app.isActive {
+                return app
+            }
+        }
+        
+        return NSWorkspace.shared.frontmostApplication
+    }
+    
+    /// Retrieves the focused AXUIElement window of the target application with multiple fallbacks.
     private func getFocusedWindowElement() -> AXUIElement? {
-        guard let frontApp = NSWorkspace.shared.frontmostApplication else {
+        guard let frontApp = getTargetApplication() else {
             return nil
         }
         
         let appPID = frontApp.processIdentifier
         let appElement = AXUIElementCreateApplication(appPID)
         
+        // Fallback 1: Query focused window attribute
         var focusedWindowValue: AnyObject?
         let result = AXUIElementCopyAttributeValue(appElement, kAXFocusedWindowAttribute as CFString, &focusedWindowValue)
-        
         if result == .success, let val = focusedWindowValue {
             return (val as! AXUIElement)
         }
         
-        // Fallback to main window
+        // Fallback 2: Query main window attribute
         var mainWindowValue: AnyObject?
         let mainResult = AXUIElementCopyAttributeValue(appElement, kAXMainWindowAttribute as CFString, &mainWindowValue)
         if mainResult == .success, let val = mainWindowValue {
             return (val as! AXUIElement)
+        }
+        
+        // Fallback 3: Query all windows and pick the first valid one
+        var windowsValue: AnyObject?
+        let windowsResult = AXUIElementCopyAttributeValue(appElement, kAXWindowsAttribute as CFString, &windowsValue)
+        if windowsResult == .success, let windows = windowsValue as? [AXUIElement] {
+            for win in windows {
+                if let frame = getWindowFrame(windowElement: win), frame.width > 50, frame.height > 50 {
+                    return win
+                }
+            }
+        }
+        
+        // Fallback 4: Query focused UI element and ascend to its parent window
+        var focusedElementValue: AnyObject?
+        let elemResult = AXUIElementCopyAttributeValue(appElement, kAXFocusedUIElementAttribute as CFString, &focusedElementValue)
+        if elemResult == .success, let focusedElem = focusedElementValue {
+            var currentElem: AXUIElement = (focusedElem as! AXUIElement)
+            for _ in 0..<10 {
+                var roleValue: AnyObject?
+                if AXUIElementCopyAttributeValue(currentElem, kAXRoleAttribute as CFString, &roleValue) == .success,
+                   let role = roleValue as? String, role == (kAXWindowRole as String) {
+                    return currentElem
+                }
+                var parentValue: AnyObject?
+                if AXUIElementCopyAttributeValue(currentElem, kAXParentAttribute as CFString, &parentValue) == .success,
+                   let parent = parentValue {
+                    currentElem = (parent as! AXUIElement)
+                } else {
+                    break
+                }
+            }
         }
         
         return nil
@@ -172,12 +225,12 @@ public final class WindowManager {
         var pos = frame.origin
         var size = frame.size
         
-        // Pass 1: Set position first, then size, then re-position for robust initial placement
         guard let posValue = AXValueCreate(.cgPoint, &pos),
               let sizeValue = AXValueCreate(.cgSize, &size) else {
             return false
         }
         
+        // Pass 1: Set position, size, position
         AXUIElementSetAttributeValue(windowElement, kAXPositionAttribute as CFString, posValue)
         AXUIElementSetAttributeValue(windowElement, kAXSizeAttribute as CFString, sizeValue)
         AXUIElementSetAttributeValue(windowElement, kAXPositionAttribute as CFString, posValue)
