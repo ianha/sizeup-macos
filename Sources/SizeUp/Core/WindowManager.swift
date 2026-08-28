@@ -93,7 +93,7 @@ public final class WindowManager {
                     targetScreenRect: targetScreenVisibleAX
                 )
             } else {
-                // If only 1 screen, shake or keep within current screen
+                // If only 1 screen, center within current screen
                 targetRect = ScreenGeometry.center50Percent(in: currentScreenVisibleAX)
             }
             
@@ -106,7 +106,7 @@ public final class WindowManager {
                     targetScreenRect: targetScreenVisibleAX
                 )
             } else {
-                // If only 1 screen, keep within current screen
+                // If only 1 screen, center within current screen
                 targetRect = ScreenGeometry.center50Percent(in: currentScreenVisibleAX)
             }
         }
@@ -166,12 +166,13 @@ public final class WindowManager {
         return CGRect(origin: position, size: size)
     }
     
-    /// Sets the position and size of a window AXUIElement.
+    /// Sets the position and size of a window AXUIElement with immediate and deferred re-apply
+    /// to handle macOS WindowServer asynchronous display migrations and DPI transitions.
     private func setWindowFrame(windowElement: AXUIElement, frame: CGRect) -> Bool {
         var pos = frame.origin
         var size = frame.size
         
-        // Set position first, then size, then re-position for robust resizing
+        // Pass 1: Set position first, then size, then re-position for robust initial placement
         guard let posValue = AXValueCreate(.cgPoint, &pos),
               let sizeValue = AXValueCreate(.cgSize, &size) else {
             return false
@@ -180,6 +181,17 @@ public final class WindowManager {
         AXUIElementSetAttributeValue(windowElement, kAXPositionAttribute as CFString, posValue)
         AXUIElementSetAttributeValue(windowElement, kAXSizeAttribute as CFString, sizeValue)
         AXUIElementSetAttributeValue(windowElement, kAXPositionAttribute as CFString, posValue)
+        
+        // Pass 2: Re-apply after 50ms to counteract macOS WindowServer asynchronous DPI/display resize adjustments
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+            var p = frame.origin
+            var s = frame.size
+            if let pv = AXValueCreate(.cgPoint, &p), let sv = AXValueCreate(.cgSize, &s) {
+                AXUIElementSetAttributeValue(windowElement, kAXPositionAttribute as CFString, pv)
+                AXUIElementSetAttributeValue(windowElement, kAXSizeAttribute as CFString, sv)
+                AXUIElementSetAttributeValue(windowElement, kAXPositionAttribute as CFString, pv)
+            }
+        }
         
         return true
     }
